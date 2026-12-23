@@ -26,6 +26,10 @@ var cacaoFileName = "flavors_of_cacao.csv";
 var margin, width, height;
 
 var breakpoint = 768; // min width
+var isPhone = window.innerWidth < breakpoint;
+var phoneBarWidth = 8; // overview: wide enough to tap
+var phoneDetailBarWidth = 36; // one company's bars
+var overviewWidth;
 
 var barPad = 1;
 var maxRating = 5;
@@ -72,15 +76,38 @@ var indivTip = d3.tip()
     });
 
 // define canvas SVG
-var canvas = d3.select("body #canvas")
+var scroller = document.getElementById("canvas");
+var svg = d3.select("body #canvas")
     .append("svg")
     .attr("width", width + margin.left + margin.right)
-    .attr("height", height + margin.top + margin.bottom)
-    .append("g")
+    .attr("height", height + margin.top + margin.bottom);
+var canvas = svg.append("g")
     .attr("transform", "translate(" + margin.left + "," + margin.top + ")");
 
 canvas.call(tip);
 canvas.call(indivTip);
+
+// touch screens have no hover: a tooltip stays open until the next touch
+var noHover = window.matchMedia("(hover: none)").matches;
+document.addEventListener("touchstart", function() {
+    tip.hide();
+    indivTip.hide();
+}, { passive: true });
+
+// keep the y axis in view while the chart scrolls sideways on phones
+scroller.addEventListener("scroll", pinYAxis);
+
+// redraw when the space changes, e.g. when a phone is rotated
+var lastWindowWidth = window.innerWidth;
+window.addEventListener("resize", function() {
+    if (window.innerWidth === lastWindowWidth) {
+        return; // only the height changed (phone address bar)
+    }
+    lastWindowWidth = window.innerWidth;
+    isPhone = window.innerWidth < breakpoint;
+    updateDimensions(document.getElementById("main-content").clientWidth);
+    createBarChart();
+});
 
 
 var secondarySortProp = "meanRating"; // for now choose from {cocoaPercent, meanRating}
@@ -97,16 +124,63 @@ function updateDimensions(winWidth) {
         left: 50
     };
 
-    margin.right = winWidth < breakpoint ? 0 : margin.right;
-    margin.left = winWidth < breakpoint ? 0 : margin.left;
+    if (isPhone) {
+        margin.top = 65; // room for the back button and title
+        margin.right = 10;
+        margin.bottom = 100; // room for the angled labels
+        // sized for the bars once the data has loaded
+        width = overviewWidth || winWidth - margin.left - margin.right;
+        height = 320;
+        return;
+    }
 
-    width = winWidth > breakpoint ? winWidth - margin.left - margin.right : 768;
+    width = winWidth - margin.left - margin.right;
     height = .6 * width; // aspect ratio is 0.6
     // height = 500 - margin.top - margin.bottom;
 }
 
+function setChartWidth(newWidth) {
+    width = newWidth;
+    barXScale.range([0, width]);
+    barYScale.range([height, 0]);
+    barIndividualXScale.rangeRound([0, width]);
+    svg.attr("width", width + margin.left + margin.right)
+        .attr("height", height + margin.top + margin.bottom);
+}
+
+function pinYAxis() {
+    if (isPhone) {
+        canvas.select("#y-axis-pinned")
+            .attr("transform", "translate(" + scroller.scrollLeft + ",0)");
+    }
+}
+
+// width of the chart area that is visible without scrolling
+function visibleWidth() {
+    return scroller.clientWidth - margin.left - margin.right;
+}
+
+// show a tooltip, shifted sideways if needed so that it stays on screen
+function showOnScreen(tooltip) {
+    return function() {
+        tooltip.show.apply(this, arguments);
+        var node = d3.selectAll(".d3-tip").nodes().filter(function(elt) {
+            return elt.style.opacity == 1;
+        })[0];
+        if (!isPhone || !node) {
+            return;
+        }
+        var box = node.getBoundingClientRect();
+        var maxLeft = document.documentElement.clientWidth - box.width - 5;
+        var left = Math.max(5, Math.min(box.left, maxLeft));
+        node.style.left = (parseFloat(node.style.left) + left - box.left) + "px";
+    };
+}
+
 function createBarChart() {
     canvas.html("");
+    tip.hide();
+    indivTip.hide();
     d3.csv(dataFolder + cacaoFileName, init); // load data, then initialize chart
 }
 
@@ -118,6 +192,10 @@ function init(dataset) {
     var companyData = createCompanyDataArr(uniqueCompanies);
 
     n = companyData.length;
+    if (isPhone) {
+        overviewWidth = n * phoneBarWidth;
+    }
+    setChartWidth(isPhone ? overviewWidth : width);
     barWidth = width / n;
 
     // sort by company, then something else (in this case mean rating)
@@ -182,18 +260,30 @@ function init(dataset) {
     canvas.append("text")
         .attr("id", "x-axis-text")
         .attr("class", "axis-text")
-        .attr("x", width / 2)
+        .attr("x", isPhone ? visibleWidth() / 2 : width / 2)
         .attr("y", height)
         .attr("dy", "2em")
         .attr("text-anchor", "middle")
         .text("Artisanal Chocolate Companies");
 
-    canvas.append("g")
+    var yAxisGroup = canvas.append("g")
+        .attr("id", "y-axis-pinned");
+    if (isPhone) {
+        // hides the bars that scroll under the axis
+        yAxisGroup.append("rect")
+            .attr("class", "y-axis-background")
+            .attr("x", -margin.left)
+            .attr("y", -margin.top)
+            .attr("width", margin.left - 2)
+            .attr("height", height + margin.top + margin.bottom)
+            .attr("fill", "white");
+    }
+    yAxisGroup.append("g")
         .attr("id", "y-axis")
         .attr("class", "axis")
         .attr("transform", "translate(" + -2 + ",0)")
         .call(yAxis);
-    canvas.append("text")
+    yAxisGroup.append("text")
         .attr("id", "y-axis-text")
         .attr("class", "axis-text")
         .attr("transform", "rotate(-90)")
@@ -202,6 +292,7 @@ function init(dataset) {
         .attr("text-anchor", "middle")
         .attr("dy", "-2em")
         .text("Mean Rating");
+    pinYAxis();
 }
 
 function createUniqueCompanies(dataset) {
@@ -336,13 +427,13 @@ function generateColorScales(numUniqueGroups) {
 function addBars(companyData, groupDict, colorScales, colorGrouping) {
     // set domain of axes  
     barXScale.domain([0, n]);
-    canvas.selectAll("rect")
+    canvas.selectAll("rect.bar")
         .data(companyData)
         .enter()
         .append("rect")
         .attr("class", "bar")
         .attr("id", function(d, i) {
-            var barId = "bar-id-" + d.company.split(" ").join("-").replace(/\(|\)|\'|\.|\&/g, "-")
+            var barId = "bar-id-" + i; // company names can hold characters that break selectors
             return barId;
         })
         .attr("x", function(d, i) {
@@ -361,7 +452,7 @@ function addBars(companyData, groupDict, colorScales, colorGrouping) {
             var colorScale = colorScales[companyDict.scaleIdx];
             return colorScale(colorVal);
         })
-        .on("mouseover", tip.show)
+        .on("mouseover", showOnScreen(tip))
         .on("mouseout", tip.hide)
         .on("click", function(d, i) {
             // disable double clicking
@@ -372,13 +463,21 @@ function addBars(companyData, groupDict, colorScales, colorGrouping) {
             // set scale for new plot
             var numBars = bars.length;
 
+            if (isPhone) {
+                // fit the company's bars to the screen, scrolling only if there are many
+                setChartWidth(Math.max(visibleWidth(), numBars * phoneDetailBarWidth));
+                canvas.select("#x-axis").call(xAxis);
+                scroller.scrollLeft = 0;
+                pinYAxis();
+            }
+
             // TODO: create another bar chart
             // animate selected maker by expanding outward
-            var barId = "bar-id-" + d.company.split(" ").join("-").replace(/\(|\)|\'|\.|\&/g, "-")
+            var barId = "bar-id-" + i; // company names can hold characters that break selectors
             var barSelector = "#" + barId;
 
             var hideUnselectedBarsDuration = 200;
-            canvas.selectAll("rect:not(" + barSelector + ")")
+            canvas.selectAll("rect.bar:not(" + barSelector + ")")
                 .transition()
                 .attr("y", height)
                 .attr("height", 0)
@@ -438,25 +537,27 @@ function addBars(companyData, groupDict, colorScales, colorGrouping) {
                 .selectAll(".tick text")  
                 .style("font-size", "9px")
                 .style("font-family", "sans-serif")             
-                .call(wrap, barIndividualXScale.bandwidth());
+                .call(isPhone ? shorten : wrap, barIndividualXScale.bandwidth());
 
             // if more than 25 bars, rotate the axis labels
-            var rotateThresh = 25;
+            var rotateThresh = isPhone ? 4 : 25;
             if (bars.length > rotateThresh) {
                 axisLabels.attr("transform", "rotate(-45)")
                     .style("text-anchor", "end")
             }
 
-            // add title to plot
+            // add title to plot, shrinking long names to fit a phone
+            var title = d.company + " (" + d.companyLoc + ")";
+            var phoneTitleSize = Math.min(16, 2 * visibleWidth() / title.length) + "px";
             canvas.append("text")
                 .attr("id", "bar-title-detail")
-                .attr("x", width / 2)
-                .attr("y", -5)
+                .attr("x", isPhone ? visibleWidth() / 2 : width / 2)
+                .attr("y", isPhone ? -12 : -5)
                 .attr("alignment-baseline","middle")
                 .attr("text-anchor", "middle")
                 .style("font-family", "sans-serif")
-                .style("font-size", "1.5em")
-                .text(d.company + " (" + d.companyLoc + ")" );
+                .style("font-size", isPhone ? phoneTitleSize : "1.5em")
+                .text(title);
 
             // animate new bars
             // make the bar full width
@@ -517,14 +618,14 @@ function addBars(companyData, groupDict, colorScales, colorGrouping) {
                 .delay(function (d,i){ return removePrevRectsDelay + i * 100;});
 
             individBars  
-                .on("mouseover", indivTip.show)
-                .on("mouseout", indivTip.hide);
+                .on("mouseover", showOnScreen(indivTip))
+                .on("mouseout", noHover ? null : indivTip.hide);
 
             // add back button and title
-            var btnWidth = width / 8;
-            var btnHeight = 25;
+            var btnWidth = isPhone ? 70 : width / 8;
+            var btnHeight = isPhone ? 36 : 25;
             var xShift = 5;
-            var yShift = -5;
+            var yShift = isPhone ? -62 : -5;
             canvas.append("rect")
                 .attr("id", "back-btn")
                 .attr("x", xShift)
@@ -623,6 +724,14 @@ function addCountryLabels(companyData, uniqueGroupDict, numUniqueGroups) {
         }
 
         startIdx = endIdx + 1;
+    });
+}
+
+// one short line per label; the tooltip has the full name
+function shorten(text) {
+    var maxLength = 16;
+    text.text(function(name) {
+        return name.length > maxLength ? name.slice(0, maxLength - 1).trim() + "\u2026" : name;
     });
 }
 
